@@ -1,0 +1,305 @@
+// This is your Prisma schema file
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("users")
+}
+
+model Lead {
+  id          String    @id @default(cuid())
+  email       String    @unique
+  firstName   String?
+  lastName    String?
+  company     String?
+  industry    String?
+  position    String?
+  phone       String?
+  website     String?
+  notes       String?
+  status      LeadStatus @default(NEW)
+  source      String?   // "google_sheets", "manual", etc.
+  sheetRowId  String?   // original row reference in Google Sheets
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  tags               LeadTag[]
+  emailsSent         EmailSent[]
+  sequenceEnrollments SequenceEnrollment[]
+  segmentLeads       SegmentLead[]
+
+  @@map("leads")
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  OPENED
+  CLICKED
+  REPLIED
+  UNSUBSCRIBED
+  BOUNCED
+}
+
+model Tag {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  color     String    @default("#0040DD")
+  createdAt DateTime  @default(now())
+
+  leads LeadTag[]
+
+  @@map("tags")
+}
+
+model LeadTag {
+  leadId    String
+  tagId     String
+  createdAt DateTime @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([leadId, tagId])
+  @@map("lead_tags")
+}
+
+model Segment {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  filters     Json     // { status: [...], tags: [...], industry: [...], dateFrom: ..., dateTo: ... }
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  campaigns Campaign[]
+  leads     SegmentLead[]
+
+  @@map("segments")
+}
+
+model SegmentLead {
+  segmentId String
+  leadId    String
+  addedAt   DateTime @default(now())
+
+  segment Segment @relation(fields: [segmentId], references: [id], onDelete: Cascade)
+  lead    Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@id([segmentId, leadId])
+  @@map("segment_leads")
+}
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  name      String
+  subject   String
+  bodyHtml  String
+  bodyText  String?
+  variables String[] // detected variables like ["firstName", "company"]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  campaigns Campaign[]
+
+  @@map("email_templates")
+}
+
+model Campaign {
+  id           String         @id @default(cuid())
+  name         String
+  status       CampaignStatus @default(DRAFT)
+  segmentId    String?
+  templateId   String?
+  fromName     String
+  fromEmail    String
+  replyTo      String?
+  scheduledAt  DateTime?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  totalLeads   Int            @default(0)
+  sentCount    Int            @default(0)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  segment   Segment?       @relation(fields: [segmentId], references: [id])
+  template  EmailTemplate? @relation(fields: [templateId], references: [id])
+  emailsSent EmailSent[]
+
+  @@map("campaigns")
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  SENDING
+  COMPLETED
+  PAUSED
+  CANCELLED
+}
+
+model EmailSent {
+  id           String    @id @default(cuid())
+  leadId       String
+  campaignId   String?
+  sequenceStepId String?
+  subject      String
+  fromEmail    String
+  toEmail      String
+  messageId    String?   // SMTP message ID
+  status       EmailStatus @default(SENT)
+  sentAt       DateTime  @default(now())
+  openedAt     DateTime?
+  clickedAt    DateTime?
+  bouncedAt    DateTime?
+  trackingPixelId String  @unique @default(cuid())
+
+  lead     Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  campaign Campaign? @relation(fields: [campaignId], references: [id])
+  events   EmailEvent[]
+
+  @@map("emails_sent")
+}
+
+enum EmailStatus {
+  SENT
+  OPENED
+  CLICKED
+  BOUNCED
+  FAILED
+}
+
+model EmailEvent {
+  id          String     @id @default(cuid())
+  emailSentId String
+  type        EventType
+  metadata    Json?      // { url, userAgent, ip }
+  createdAt   DateTime   @default(now())
+
+  emailSent EmailSent @relation(fields: [emailSentId], references: [id], onDelete: Cascade)
+
+  @@map("email_events")
+}
+
+enum EventType {
+  SENT
+  OPENED
+  CLICKED
+  BOUNCED
+  UNSUBSCRIBED
+}
+
+model Sequence {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  steps       SequenceStep[]
+  enrollments SequenceEnrollment[]
+
+  @@map("sequences")
+}
+
+model SequenceStep {
+  id           String   @id @default(cuid())
+  sequenceId   String
+  stepNumber   Int
+  subject      String
+  bodyHtml     String
+  bodyText     String?
+  delayDays    Int      @default(0)
+  condition    StepCondition @default(ALWAYS)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sequence    Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  @@unique([sequenceId, stepNumber])
+  @@map("sequence_steps")
+}
+
+enum StepCondition {
+  ALWAYS        // always send
+  NOT_OPENED    // send only if previous email not opened
+  NOT_CLICKED   // send only if previous email not clicked
+  OPENED        // send only if previous email was opened
+}
+
+model SequenceEnrollment {
+  id              String           @id @default(cuid())
+  leadId          String
+  sequenceId      String
+  currentStep     Int              @default(1)
+  status          EnrollmentStatus @default(ACTIVE)
+  nextSendAt      DateTime?
+  enrolledAt      DateTime         @default(now())
+  completedAt     DateTime?
+
+  lead     Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  sequence Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, sequenceId])
+  @@map("sequence_enrollments")
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  COMPLETED
+  PAUSED
+  UNSUBSCRIBED
+}
+
+model Unsubscribe {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  reason      String?
+  campaignId  String?
+  unsubscribedAt DateTime @default(now())
+
+  @@map("unsubscribes")
+}
+
+model Settings {
+  id    String @id @default("singleton")
+
+  // SMTP
+  smtpHost     String?
+  smtpPort     Int?    @default(587)
+  smtpUser     String?
+  smtpPass     String?  @db.Text
+  smtpSecure   Boolean @default(false)
+  fromName     String?
+  fromEmail    String?
+  emailSignature String? @db.Text
+
+  // Google Sheets
+  sheetsUrl       String?  @db.Text
+  sheetsTabName   String?
+  sheetsServiceAccountB64 String? @db.Text
+
+  // Sending limits
+  dailyLimit      Int @default(500)
+  hourlyLimit     Int @default(100)
+  delayBetweenMs  Int @default(1000)
+  timezone        String @default("Europe/Moscow")
+
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
